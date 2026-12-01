@@ -1,0 +1,98 @@
+# Root .gitignore for all projects.
+# Projects can add their own .gitignore (e.g. rnaseq-benchmark-task/.gitignore).
+# To keep a specific ignored file, add an exception: !path/to/file
+
+# ---------------------------------------------------------------------------
+# Sequencing data, alignments and indexes (large, downloaded or generated)
+# ---------------------------------------------------------------------------
+*.sra
+*.fastq
+*.fq
+*.fastq.gz
+*.fq.gz
+*.sam
+*.bam
+*.bai
+*.cram
+*.crai
+*.ht2
+*.bt2
+*.bt2l
+STAR_index/
+
+# Reference genomes and annotations (download them, don't commit them)
+*.fa.gz
+*.fasta.gz
+*.fna.gz
+*.gtf
+*.gtf.gz
+*.gff.gz
+*.gff3.gz
+
+# Microarray raw data (GEO supplementary files)
+*.CEL
+*.CEL.gz
+*.cel
+*.cel.gz
+*_RAW.tar
+
+# ---------------------------------------------------------------------------
+# Project data and outputs
+# ---------------------------------------------------------------------------
+# biostatistics: downloaded data, saved R objects and reports
+biostatistics/**/datasets/
+biostatistics/**/outputs/
+biostatistics/**/tareas_entregables/
+
+# structural-animation: downloaded structures and generated animations
+structural-animation/data/
+structural-animation/output/
+
+# TFG-scripts: experimental data (not public)
+TFG-scripts/datasets/
+TFG-scripts/*.xlsx
+
+# ---------------------------------------------------------------------------
+# R
+# ---------------------------------------------------------------------------
+.Rhistory
+.RData
+.Ruserdata
+.Rproj.user/
+.radian_history
+renv/library/
+renv/staging/
+
+# ---------------------------------------------------------------------------
+# Quarto / R Markdown
+# ---------------------------------------------------------------------------
+.quarto/
+*_files/
+*_cache/
+
+# ---------------------------------------------------------------------------
+# Python
+# ---------------------------------------------------------------------------
+__pycache__/
+*.py[cod]
+.ipynb_checkpoints/
+.pytest_cache/
+.venv/
+venv/
+*.egg-info/
+
+# ---------------------------------------------------------------------------
+# Secrets and local configuration
+# ---------------------------------------------------------------------------
+.env
+.env.*
+
+# ---------------------------------------------------------------------------
+# Editors and OS
+# ---------------------------------------------------------------------------
+.vscode/
+.idea/
+*.swp
+*~
+.DS_Store
+Thumbs.db

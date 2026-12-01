@@ -1,0 +1,240 @@
+---
+title: "Tarea 3: Expresión diferencial en Microarrays"
+author: "Pablo Gimeno Sorribes"
+format:
+    pdf:
+        toc: true
+        toc-tittle: "Indice"
+        number-sections: true
+        color-links: true
+---
+
+## Carga de librerías
+
+```{r}
+library(GEOquery) # Cargo GEOquery por si necesito consultar cosas
+library(genefilter)
+library(limma)
+```
+
+## Carga de datos
+
+Primero de todo tengo que cargar el expression set de la tarea 1:
+
+```{r}
+rm(list = ls())
+eset <- readRDS("../outputs/ExpressionSet_GSE30335_procesado_t1.rds")
+```
+
+## Tarea 1: Test t con varianzas iguales con genefilter
+
+Cargo los type como factor
+```{r}
+type <- factor(pData(eset)$type)
+```
+
+Aplico t-tests a cada gen
+```{r}
+tt <- genefilter::rowttests(eset, type)
+```
+
+Guardo los p-valores originales
+```{r}
+p0 <- tt[, "p.value"]
+```
+
+## Tarea 2: Obtener los p-valores ajustados a partir de los valores originales
+
+Aplico Bonferroni a partir de p0
+```{r}
+p.Bonf <- p.adjust(p0, method = "bonferroni")
+```
+
+Aplico Benhamin-Hochberg a partir de los p-valores en p0
+```{r}
+p.BH <- p.adjust(p0, method = "BH")
+```
+
+## Tarea 3: Test de la t moderado con limma
+Creo la matriz de diseño
+```{r}
+design <- model.matrix(~ type)
+```
+
+Ajusto el modelo lineal a los datos de expresión
+```{r}
+fit <- lmFit(eset, design)
+```
+
+Aplico el eBayes
+```{r}
+fit <- eBayes(fit)
+```
+
+Extraigo los p-valores del contraste
+```{r}
+p_limma <- fit$p.value[, 2]
+```
+
+## Tarea 4: Construyendo el dataframe df1
+Extraigo la info de las sondas (fData)
+
+```{r}
+datos_sondas <- fData(eset)
+```
+Construyo df1 uniendo fData con los p-valores
+
+```{r}
+df1 <- data.frame(
+                  datos_sondas,
+                  p.value_ttest = p0,
+                  p.value_Bonferroni = p.Bonf,
+                  p.value_BH = p.BH,
+                  p.value_limma = p_limma
+                  )
+```
+
+
+
+## Tarea 5: Construyendo df2, añadiendo variables adicionales
+
+*El siguiente código es un "Placeholder" de lo que habría que hacer
+en caso de tener variables fenotípicas adicionales. No es mi caso, por lo
+que dejo el código de ejemplo que he preparado*
+
+```{r}
+#| eval: false
+
+# Un vistazo a las variables disponibles pData
+names(pData(eset))
+
+variable_extra <- pData(eset)$otra_variable
+design_completo <- model.matrix(~ type + variable_extra)
+
+fit2 <- lmFit(eset, design_completo)
+fit2 <- eBayes(fit2)
+
+# Extraemos todos los resultados en un data.frame usando topTable.
+# number=Inf nos asegura extraer todos los genes, y sort.by="none" 
+# mantiene el orden original para poder unirlo con fData.
+resultados_limma <- topTable(fit2, coef=2, number=Inf, sort.by="none")
+
+# Construimos df2 uniendo fData con los resultados completos de limma
+df2 <- data.frame(
+  fData(eset),
+  resultados_limma
+)
+
+head(df2)
+```
+
+## Guardado de resultados para la tarea 5
+
+Para reutilizar este análisis de microarrays en la tarea 5, guardo los resultados
+antes de convertir los identificadores en enlaces HTML. De esta forma los campos
+`ENTREZID`, `SYMBOL` y `ENSEMBL` mantienen sus valores originales y pueden
+cruzarse directamente con los grupos GO y KEGG.
+
+```{r}
+output_dir <- "../datasets/GSE30335/tarea3"
+dir.create(output_dir, recursive = TRUE, showWarnings = FALSE)
+
+df1_clean <- df1
+df1_clean$p.value_limma_BH <- p.adjust(df1_clean$p.value_limma, method = "BH")
+
+gene_universe_entrez <- unique(na.omit(as.character(df1_clean$ENTREZID)))
+gene_universe_entrez <- gene_universe_entrez[gene_universe_entrez != ""]
+
+gse30335_tarea3_results <- list(
+    eset = eset,
+    design = design,
+    fit = fit,
+    type = type,
+    probe_results = df1_clean,
+    gene_universe_entrez = gene_universe_entrez
+)
+
+saveRDS(
+    gse30335_tarea3_results,
+    file = file.path(output_dir, "GSE30335_tarea3_resultados.rds")
+)
+
+write.csv(
+    df1_clean,
+    file = file.path(output_dir, "GSE30335_resultados_sondas.csv"),
+    row.names = FALSE
+)
+
+write.csv(
+    data.frame(ENTREZID = gene_universe_entrez),
+    file = file.path(output_dir, "GSE30335_gene_universe_entrez.csv"),
+    row.names = FALSE
+)
+
+saved_files <- data.frame(
+    fichero = c(
+        "GSE30335_tarea3_resultados.rds",
+        "GSE30335_resultados_sondas.csv",
+        "GSE30335_gene_universe_entrez.csv"
+    ),
+    contenido = c(
+        "ExpressionSet, diseño, ajuste limma, tabla de sondas y universo Entrez",
+        "Resultados por sonda con identificadores limpios",
+        "Universo de genes Entrez con anotación disponible"
+    )
+)
+
+knitr::kable(
+    saved_files,
+    caption = "Ficheros guardados para reutilizar GSE30335 en la tarea 5"
+)
+```
+
+## Tarea 6: Informe HTML
+
+```{r}
+pacman::p_load(ReportingTools)
+```
+
+### Añado los enlaces a las BBDD
+ENTREZID
+```{r}
+df1$ENTREZID <- ifelse(
+  !is.na(df1$ENTREZID) & df1$ENTREZID != "",
+  paste0("<a href='https://www.ncbi.nlm.nih.gov/gene/",
+         df1$ENTREZID, "' target='_blank'>", df1$ENTREZID, "</a>"),
+  df1$ENTREZID
+)
+```
+
+ENSEMBL
+```{r}
+df1$ENSEMBL <- ifelse(
+  !is.na(df1$ENSEMBL) & df1$ENSEMBL != "",
+  paste0("<a href='https://www.ensembl.org/id/", df1$ENSEMBL,
+         "' target='_blank'>", df1$ENSEMBL, "</a>"),
+  df1$ENSEMBL
+)
+```
+
+SYMBOL (Enlaces a "Genecards")
+```{r}
+ df1$SYMBOL <- ifelse(
+   !is.na(df1$SYMBOL) & df1$SYMBOL != "",
+   paste0("<a href='https://www.genecards.org/cgi-bin/carddisp.pl?gene=",
+          df1$SYMBOL, "' target='_blank'>", df1$SYMBOL, "</a>"),
+   df1$SYMBOL
+ )
+```
+### Generando el informe...
+```{r}
+foutput <- "gse30335_informe"
+htmlRep1 <- HTMLReport(shortName = foutput,
+                       title = foutput,
+                       reportDirectory = "./outputs/T3_informe")
+
+publish(df1, htmlRep1)
+finish(htmlRep1)
+
+```
+

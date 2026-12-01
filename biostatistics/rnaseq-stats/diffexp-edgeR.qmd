@@ -1,0 +1,653 @@
+---
+title: "Tarea 4: Expresión diferencial con edgeR (PRJNA1451864)"
+author: "Pablo Gimeno Sorribes"
+format:
+  html:
+    toc: true
+    toc-title: "Índice"
+    number-sections: true
+    color-links: true
+execute:
+  warning: false
+  message: false
+---
+
+# Introducción
+
+En esta tarea se analiza la expresión diferencial del experimento RNA-Seq
+`PRJNA1451864` utilizando el `SummarizedExperiment` construido previamente en la
+tarea 2. La variable fenotípica categórica de interés es `type`, con los niveles
+`control` y `treatment`.
+
+El análisis se realiza siguiendo la metodología indicada en el manual TAMI,
+secciones 10.3.1 y 10.3.2, y la implementación usada en el cuestionario de
+`edgeR`: construcción de un objeto `DGEList`, filtrado por CPM, estimación de
+una dispersión común y realización de contrastes mediante `exactTest` o modelos
+lineales generalizados.
+
+
+```{r setup}
+rm(list = ls())
+library(edgeR)
+library(SummarizedExperiment)
+library(knitr)
+library(DT)
+
+# Defino una función con knitr para mostrar las tablas en html
+show_table <- function(x, digits = 4, caption = NULL) {
+    knitr::kable(x, digits = digits, caption = caption)
+}
+
+
+show_html_table <- function(x, caption = NULL) {
+  DT::datatable(
+    x,
+    caption = caption,
+    escape = FALSE,
+    options = list(pageLength = 10, scrollX = TRUE)
+  )
+}
+
+```
+
+# Carga de datos
+```{r load-data}
+load("../datasets/PRJNA1451864/PRJNA1451864_tarea2.rda")
+
+se <- PRJNA1451864
+```
+
+El objeto contiene la matriz de conteos en el ensayo `counts`, metadatos de
+muestras en `colData` y anotación básica de genes en `rowData`.
+```{r data-summary}
+dim(se)
+names(assays(se))
+colnames(colData(se))
+head(rowData(se))
+```
+
+La variable fenotípica que se usará para el análisis clásico es `type`.
+
+```{r type-summary}
+colData(se)$type <- relevel(factor(colData(se)$type), ref = "control")
+table(colData(se)$type)
+```
+
+La estructura del diseño depurado contiene tres genes diana (`target_gene`), dos
+condiciones (`type`) y tres réplicas biológicas (`replicate`).
+
+```{r design-summary}
+colData(se)$target_gene <- factor(colData(se)$target_gene)
+colData(se)$replicate <- factor(colData(se)$replicate)
+
+show_table(table(colData(se)$target_gene, colData(se)$type),
+           caption = "Distribución de muestras por gen diana y tipo")
+show_table(table(colData(se)$replicate, colData(se)$type),
+           caption = "Distribución de muestras por réplica y tipo")
+```
+
+# edgeR clásico con dispersión común
+
+## Preparación del objeto `DGEList`
+
+Voy a seguir el procedimiento propuesto para `edgeR` clásico descrito en la
+sección 10.3.1 del tami.
+
+```{r dgelist-classic}
+dge_classic <- DGEList(
+    counts = assay(se, "counts"),
+    group = colData(se)$type
+)
+
+dge_classic$genes <- as.data.frame(rowData(se)) # Incluyo todas las anotaciones
+```
+
+## Filtrado de genes de baja expresión
+
+Siguiendo el manual, se filtran genes con conteos bajos usando conteos por
+millón (`cpm`). En este estudio hay 18 muestras, 9 por nivel de `type`, por lo
+que voy a valorar que el gen tenga `cpm > 0.5` en más de 3 muestras. Después del
+filtrado se recalculan los tamaños de librería con `keep.lib.sizes = FALSE`.
+
+```{r filter-classic}
+to_keep <- rowSums(cpm(dge_classic) > 0.5) > 3
+show_table(table(to_keep), caption = "Genes conservados tras el filtrado por CPM")
+
+dge_classic <- dge_classic[to_keep, keep.lib.sizes = FALSE]
+summary(dge_classic$samples$lib.size)
+```
+
+## Estimación de la dispersión común
+
+Ajustándome a la tarea, solo se pide utilizar la dispersión común.
+
+```{r common-disp-classic}
+dge_classic_common <- estimateCommonDisp(dge_classic)
+dge_classic_common$common.dispersion
+```
+
+## Contraste `treatment` frente a `control`
+
+La variable `type` permite el contraste `treatment` frente a `control`.
+
+
+```{r exact-test-classic}
+et_type <- exactTest(
+    dge_classic_common,
+    pair = c("control", "treatment")
+)
+
+tt_type <- as.data.frame(
+    topTags(et_type, n = Inf, sort.by = "none")$table
+)
+
+tt_type_ordered <- as.data.frame(
+    topTags(et_type, n = Inf)$table
+)
+
+head(tt_type_ordered, n = 10)
+```
+
+Resumen del contraste exacto con dispersión común:
+
+```{r exact-summary}
+classic_summary <- data.frame(
+    contraste = "treatment - control",
+    dispersion_comun = dge_classic_common$common.dispersion,
+    genes_analizados = nrow(tt_type),
+    p_minimo = min(tt_type$PValue, na.rm = TRUE),
+    p_medio = mean(tt_type$PValue, na.rm = TRUE),
+    fdr_medio = mean(tt_type$FDR, na.rm = TRUE),
+    genes_FDR_0_05 = sum(tt_type$FDR <= 0.05, na.rm = TRUE),
+    genes_FDR_0_01 = sum(tt_type$FDR <= 0.01, na.rm = TRUE),
+    genes_FDR_0_001 = sum(tt_type$FDR <= 0.001, na.rm = TRUE)
+)
+
+show_table(classic_summary, caption = "Resumen edgeR clásico")
+```
+
+Genes con menor FDR en el contraste clásico:
+
+```{r exact-table}
+classic_top <- head(tt_type_ordered, n = 25)
+show_html_table(tt_type_ordered, caption = "Genes analizados: edgeR clásico")
+show_table(classic_top, caption = "Genes más significativos: edgeR clásico")
+```
+
+## Interpretación del análisis clásico
+
+```{r exact-interpretation-table}
+classic_top_summary <- head(
+    tt_type_ordered[, c("logFC", "logCPM", "PValue", "FDR")],
+    n = 10
+)
+
+show_table(
+    classic_top_summary,
+    caption = "Resumen de los 10 genes con menor FDR en el análisis clásico"
+)
+```
+
+### Interpretación estadística
+
+El análisis clásico de `edgeR` usa un modelo binomial negativo para comparar los
+dos niveles de `type` mediante `exactTest()`. En esta tarea se utiliza una única
+dispersión común, estimada en
+`r signif(dge_classic_common$common.dispersion, 4)`, por lo que todos los genes
+comparten el mismo parámetro de dispersión en la prueba.
+
+La hipótesis nula del contraste es igualdad de expresión media entre `control` y
+`treatment`. La hipótesis alternativa es que la expresión media difiere entre
+ambos grupos. Los p-valores se corrigen por comparaciones múltiples mediante FDR
+de Benjamini-Hochberg.
+
+Tras el filtrado por CPM se analizan
+`r classic_summary$genes_analizados` genes. Con FDR <= 0.05 se detectan
+`r classic_summary$genes_FDR_0_05` genes diferencialmente expresados; con FDR <=
+0.01 se detectan `r classic_summary$genes_FDR_0_01` genes; y con FDR <= 0.001 se
+detectan `r classic_summary$genes_FDR_0_001` genes. El p-valor mínimo observado
+es `r signif(classic_summary$p_minimo, 4)` y el FDR medio es
+`r signif(classic_summary$fdr_medio, 4)`.
+
+El valor de `logFC` resume la dirección y magnitud del cambio entre condiciones.
+Valores positivos indican mayor expresión relativa en una de las condiciones y
+valores negativos indican mayor expresión relativa en la condición opuesta,
+dependiendo de la codificación interna del contraste. La significación estadística
+debe interpretarse principalmente mediante el FDR, ya que se evalúan miles de
+genes simultáneamente.
+
+### Interpretación biológica
+
+El análisis clásico evalúa la diferencia global entre muestras `control` y
+`treatment` sin incorporar otras covariables del diseño experimental. Por tanto,
+los genes significativos identificados representan candidatos a estar asociados
+al tratamiento, pero esta asociación no está ajustada por `target_gene` ni por
+`replicate`.
+
+La presencia de genes con FDR bajo sugiere que el tratamiento se asocia con
+cambios transcriptómicos detectables en el conjunto de muestras. Estos genes
+pueden representar respuestas celulares inducidas por la condición experimental,
+incluyendo activación o represión de rutas reguladoras, cambios en programas de
+expresión génica y posibles efectos secundarios derivados de la perturbación.
+
+No obstante, al ser un análisis marginal, el contraste clásico mezcla en una sola
+comparación toda la variabilidad existente entre controles y tratamientos. Si la
+distribución de `target_gene` o de las réplicas contribuye a la variabilidad de
+expresión, parte de la señal detectada podría reflejar diferencias estructurales
+del diseño y no únicamente el efecto del tratamiento. Por este motivo, los
+resultados del análisis clásico son útiles como primera aproximación, mientras
+que el GLM posterior permite interpretar el efecto de `type` dentro del diseño
+experimental completo.
+
+# edgeR con modelo lineal generalizado (GLM)
+
+## Selección de covariables fenotípicas
+
+Como ya indiqué en la tarea 2, el estudio escogido tuvo que ser procesado para
+obtener las variables fenotípicas de interés, que no se encuentran bajo
+los nombres que esperaríamos inicialmente. Tras este filtrado, el diseño para
+este conjunto de datos queda de la siguiente forma:
+
+\[
+\sim replicate + target\_gene + type
+\]
+
+Donde se ajusta el efecto de type (control / treatment ) por gen diana y 
+réplica biológica.
+
+## Limpieza de variables
+
+Como se indica en TAMI, se eliminan las muestras con datos faltantes en las
+variables que entran en el modelo. En este caso se usan `type`, `target_gene` y
+`replicate`.
+
+```{r glm-clean-samples}
+vars_glm <- c("type", "target_gene", "replicate")
+complete_glm <- complete.cases(as.data.frame(colData(se)[, vars_glm]))
+
+show_table(
+    data.frame(
+        estado = c("muestras conservadas", "muestras eliminadas"),
+        n = c(sum(complete_glm), sum(!complete_glm))
+    ),
+    caption = "Muestras usadas en el GLM tras eliminar datos faltantes"
+)
+
+se_glm <- se[, complete_glm]
+colData(se_glm)$type <- relevel(factor(colData(se_glm)$type), ref = "control")
+colData(se_glm)$target_gene <- factor(colData(se_glm)$target_gene)
+colData(se_glm)$replicate <- factor(colData(se_glm)$replicate)
+```
+
+## Preparación del objeto `DGEList` para el GLM
+
+```{r glm-dgelist}
+dge <- DGEList(counts = assay(se_glm, "counts"))
+dge$genes <- as.data.frame(rowData(se_glm))
+
+to_keep <- rowSums(cpm(dge) > 0.5) > 3
+dge <- dge[to_keep, keep.lib.sizes = FALSE]
+
+show_table(
+    table(to_keep),
+    caption = "Genes conservados tras el filtrado por CPM para el GLM"
+)
+```
+
+## Preparación de la matriz de diseño
+
+Se usa un modelo sin intercepto para que los dos niveles de `type` aparezcan
+explícitamente en la matriz de diseño. Esto permite definir el contraste
+`typetreatment - typecontrol` de forma directa mediante `makeContrasts()`.
+
+```{r glm-matrix}
+type <- colData(se_glm)$type
+target_gene <- colData(se_glm)$target_gene
+replicate <- colData(se_glm)$replicate
+
+design0 <- model.matrix(~ 0 + type + target_gene + replicate)
+
+show_table(
+    data.frame(
+        columna = seq_len(ncol(design0)),
+        coeficiente = colnames(design0)
+    ),
+    caption = "Coeficientes de la matriz de diseño del GLM"
+)
+```
+
+## Dispersión común y modelos
+
+Primero obtenemos la dispersión común para el objeto dge generado, con
+la matriz preparada
+
+```{r glm-common-disp}
+dge <- estimateGLMCommonDisp(dge, design = design0)
+
+show_table(
+    data.frame(dispersion_comun = dge$common.dispersion),
+    caption = "Dispersión común estimada en el GLM"
+)
+```
+
+Ahora podemos ajustar el modelo
+
+```{r glm-fit}
+fit <- glmFit(dge, design = design0)
+
+show_table(
+    head(fit$design),
+    caption = "Primeras filas de la matriz de diseño usada por glmFit()"
+)
+```
+
+## Análisis de la influencia de las variables
+
+### Efecto de `type`: tratamiento frente a control
+
+El contraste principal del estudio es `treatment - control`. Como el modelo se
+ha parametrizado sin intercepto, `typecontrol` y `typetreatment` representan los
+dos niveles de la variable `type`. La función `makeContrasts()` construye el
+vector de contraste que compara ambos coeficientes dentro del modelo completo,
+ajustando por `target_gene` y `replicate`.
+
+```{r glm-type-contrast}
+ctr_type <- makeContrasts(
+    typetreatment - typecontrol,
+    levels = design0
+)
+
+lrt_type <- glmLRT(fit, contrast = ctr_type)
+
+tt_type_glm <- as.data.frame(
+    topTags(lrt_type, n = Inf, sort.by = "none")$table
+)
+
+tt_type_glm_ordered <- as.data.frame(
+    topTags(lrt_type, n = Inf)$table
+)
+
+show_table(
+    as.data.frame(ctr_type),
+    caption = "Contraste GLM para treatment frente a control"
+)
+
+show_table(
+    head(tt_type_glm_ordered, n = 10),
+    caption = "Genes más significativos para el contraste treatment - control"
+)
+```
+
+### Efecto de `target_gene`
+
+El efecto de `target_gene` se analiza mediante una prueba de razón de
+verosimilitudes conjunta sobre todos los coeficientes asociados a esta variable.
+La hipótesis nula es que, una vez ajustado el efecto de `type` y `replicate`, los
+niveles de `target_gene` no explican diferencias sistemáticas de expresión.
+
+```{r glm-target-gene}
+coef_target_gene <- grep("^target_gene", colnames(design0))
+lrt_target_gene <- glmLRT(fit, coef = coef_target_gene)
+
+tt_target_gene_glm <- as.data.frame(
+    topTags(lrt_target_gene, n = Inf, sort.by = "none")$table
+)
+
+tt_target_gene_glm_ordered <- as.data.frame(
+    topTags(lrt_target_gene, n = Inf)$table
+)
+
+show_table(
+    data.frame(
+        columna = coef_target_gene,
+        coeficiente = colnames(design0)[coef_target_gene]
+    ),
+    caption = "Coeficientes contrastados para target_gene"
+)
+
+show_table(
+    head(tt_target_gene_glm_ordered, n = 10),
+    caption = "Genes más significativos para el efecto de target_gene"
+)
+```
+
+### Efecto de `replicate`
+
+El efecto de `replicate` se analiza de forma análoga, contrastando
+conjuntamente los coeficientes asociados a las réplicas. Esta prueba permite
+valorar si existe variación sistemática entre réplicas tras ajustar por `type` y
+`target_gene`.
+
+```{r glm-replicate}
+coef_replicate <- grep("^replicate", colnames(design0))
+lrt_replicate <- glmLRT(fit, coef = coef_replicate)
+
+tt_replicate_glm <- as.data.frame(
+    topTags(lrt_replicate, n = Inf, sort.by = "none")$table
+)
+
+tt_replicate_glm_ordered <- as.data.frame(
+    topTags(lrt_replicate, n = Inf)$table
+)
+
+show_table(
+    data.frame(
+        columna = coef_replicate,
+        coeficiente = colnames(design0)[coef_replicate]
+    ),
+    caption = "Coeficientes contrastados para replicate"
+)
+
+show_table(
+    head(tt_replicate_glm_ordered, n = 10),
+    caption = "Genes más significativos para el efecto de replicate"
+)
+```
+
+## Resumen de resultados del GLM
+
+```{r glm-summary}
+summarise_lrt <- function(tab, contraste, gl) {
+    data.frame(
+        contraste = contraste,
+        gl = gl,
+        genes_analizados = nrow(tab),
+        p_minimo = min(tab$PValue, na.rm = TRUE),
+        p_medio = mean(tab$PValue, na.rm = TRUE),
+        fdr_minimo = min(tab$FDR, na.rm = TRUE),
+        fdr_medio = mean(tab$FDR, na.rm = TRUE),
+        genes_FDR_0_05 = sum(tab$FDR <= 0.05, na.rm = TRUE),
+        genes_FDR_0_01 = sum(tab$FDR <= 0.01, na.rm = TRUE),
+        genes_FDR_0_001 = sum(tab$FDR <= 0.001, na.rm = TRUE)
+    )
+}
+
+glm_summary <- rbind(
+    summarise_lrt(tt_type_glm, "type: treatment - control", 1),
+    summarise_lrt(
+        tt_target_gene_glm,
+        "target_gene: efecto global",
+        length(coef_target_gene)
+    ),
+    summarise_lrt(
+        tt_replicate_glm,
+        "replicate: efecto global",
+        length(coef_replicate)
+    )
+)
+
+show_table(glm_summary, caption = "Resumen de contrastes del GLM")
+```
+
+```{r glm-full-tables}
+show_html_table(
+    tt_type_glm_ordered,
+    caption = "Tabla completa: contraste treatment - control ajustado por target_gene y replicate"
+)
+
+show_html_table(
+    tt_target_gene_glm_ordered,
+    caption = "Tabla completa: efecto global de target_gene"
+)
+
+show_html_table(
+    tt_replicate_glm_ordered,
+    caption = "Tabla completa: efecto global de replicate"
+)
+```
+
+## Interpretación estadística
+
+El GLM se ha ajustado con distribución binomial negativa y dispersión común. La
+prueba usada es una prueba de razón de verosimilitudes (`glmLRT`). Para `type`,
+la hipótesis nula es igualdad de expresión media entre `treatment` y `control`,
+condicionada a `target_gene` y `replicate`. Para `target_gene` y `replicate`, la
+hipótesis nula es ausencia de efecto global de la covariable correspondiente,
+condicionada al resto del diseño.
+
+Con FDR <= 0.05, el contraste `treatment - control` detecta
+`r glm_summary$genes_FDR_0_05[glm_summary$contraste == "type: treatment - control"]`
+genes diferencialmente expresados. El efecto global de `target_gene` detecta
+`r glm_summary$genes_FDR_0_05[glm_summary$contraste == "target_gene: efecto global"]`
+genes y el efecto global de `replicate` detecta
+`r glm_summary$genes_FDR_0_05[glm_summary$contraste == "replicate: efecto global"]`
+genes con FDR <= 0.05.
+
+El contraste de `type` tiene 1 grado de libertad y evalúa una comparación
+dirigida entre dos condiciones. Los contrastes de `target_gene` y `replicate`
+tienen varios grados de libertad y evalúan efectos globales de covariables
+categóricas. Por tanto, sus p-valores no corresponden a una comparación dos a
+dos concreta, sino a evidencia conjunta de que al menos uno de sus niveles
+difiere respecto a la parametrización de referencia.
+
+## Interpretación biológica
+
+El contraste `treatment - control` estima el efecto asociado al tratamiento una
+vez descontada la variabilidad atribuible al gen diana y a la réplica biológica.
+Esta es la comparación más directamente relacionada con la pregunta de expresión
+diferencial entre condiciones. Los genes significativos en este contraste son
+candidatos a responder al tratamiento de forma consistente a través del diseño
+experimental completo, no solo en una comparación marginal entre grupos.
+
+El análisis de `target_gene` permite separar la respuesta general al tratamiento
+de las diferencias asociadas al gen diana perturbado o medido en cada grupo de
+muestras. Si esta covariable presenta muchos genes significativos, indica que la
+identidad del gen diana estructura de manera importante los perfiles de expresión.
+Biológicamente, esto sugiere que las perturbaciones no son intercambiables: cada
+gen diana puede activar o reprimir programas transcripcionales específicos, o
+afectar a rutas distintas dentro del sistema experimental.
+
+En este dataset, el efecto global de `target_gene` identifica
+`r glm_summary$genes_FDR_0_05[glm_summary$contraste == "target_gene: efecto global"]`
+genes con FDR <= 0.05, frente a
+`r glm_summary$genes_FDR_0_05[glm_summary$contraste == "type: treatment - control"]`
+genes asociados al contraste de tratamiento. Esto indica que una parte importante
+de la variabilidad transcriptómica está relacionada con el gen diana. La señal de
+tratamiento sigue siendo amplia, pero debe interpretarse como un efecto promedio
+condicionado a esa estructura experimental.
+
+El análisis de `replicate` evalúa si las réplicas introducen diferencias
+sistemáticas adicionales. Un efecto fuerte de réplica puede reflejar variación
+biológica entre réplicas, variación técnica o algún componente de lote no
+capturado explícitamente. Si el número de genes asociados a `replicate` es bajo,
+el diseño muestra poca evidencia de estructura sistemática entre réplicas tras
+ajustar por tratamiento y gen diana. Si es alto, la inclusión de esta covariable
+en el modelo es especialmente importante, porque evita atribuir al tratamiento
+diferencias que podrían estar relacionadas con la estructura de replicación.
+
+En los resultados obtenidos, `replicate` muestra
+`r glm_summary$genes_FDR_0_05[glm_summary$contraste == "replicate: efecto global"]`
+genes con FDR <= 0.05. Comparado con `type` y `target_gene`, este número es
+reducido, lo que sugiere que la estructura de réplicas introduce una señal menor
+que las variables biológicas principales. Aun así, mantener `replicate` en el
+modelo es adecuado porque controla esa fuente de variación y mejora la
+interpretación del contraste de tratamiento.
+
+En conjunto, este GLM responde a la cuestión 2.2 porque utiliza las variables
+fenotípicas disponibles del diseño depurado y evalúa la influencia de cada una de
+ellas dentro de un único modelo. Frente al análisis clásico con `exactTest`, este
+enfoque evita una comparación simple entre `control` y `treatment` y permite
+interpretar el efecto del tratamiento ajustado por covariables experimentales.
+
+# Guardado de resultados para la tarea 5
+
+Para poder reutilizar los resultados de expresión diferencial en el análisis de
+grupos de genes de la tarea 5, se guardan los objetos principales del análisis y
+las tablas completas de resultados. También se exporta el universo de genes que
+ha pasado el filtrado por CPM, ya que este conjunto debe usarse como referencia
+en los análisis de sobre representación.
+
+```{r save-task4-results}
+output_dir <- "../datasets/PRJNA1451864/tarea4"
+dir.create(output_dir, recursive = TRUE, showWarnings = FALSE)
+
+task4_results <- list(
+    se_glm = se_glm,
+    dge = dge,
+    design = design0,
+    fit = fit,
+    classic = list(
+        tt_type = tt_type,
+        tt_type_ordered = tt_type_ordered,
+        summary = classic_summary
+    ),
+    glm = list(
+        tt_type = tt_type_glm,
+        tt_type_ordered = tt_type_glm_ordered,
+        tt_target_gene = tt_target_gene_glm,
+        tt_target_gene_ordered = tt_target_gene_glm_ordered,
+        tt_replicate = tt_replicate_glm,
+        tt_replicate_ordered = tt_replicate_glm_ordered,
+        summary = glm_summary
+    ),
+    gene_universe = rownames(dge)
+)
+
+base::saveRDS(
+    task4_results,
+    file = file.path(output_dir, "PRJNA1451864_tarea4_resultados.rds")
+)
+
+write.csv(
+    tt_type_glm_ordered,
+    file = file.path(output_dir, "DE_genes_type_glm_treatment_vs_control.csv")
+)
+
+write.csv(
+    tt_target_gene_glm_ordered,
+    file = file.path(output_dir, "DE_genes_target_gene_glm.csv")
+)
+
+write.csv(
+    tt_replicate_glm_ordered,
+    file = file.path(output_dir, "DE_genes_replicate_glm.csv")
+)
+
+write.csv(
+    data.frame(gene_id = rownames(dge)),
+    file = file.path(output_dir, "gene_universe_glm.csv"),
+    row.names = FALSE
+)
+
+saved_files <- data.frame(
+    fichero = c(
+        "PRJNA1451864_tarea4_resultados.rds",
+        "DE_genes_type_glm_treatment_vs_control.csv",
+        "DE_genes_target_gene_glm.csv",
+        "DE_genes_replicate_glm.csv",
+        "gene_universe_glm.csv"
+    ),
+    contenido = c(
+        "Objetos principales y tablas completas de la tarea 4",
+        "Resultados GLM del contraste treatment frente a control",
+        "Resultados GLM del efecto global de target_gene",
+        "Resultados GLM del efecto global de replicate",
+        "Universo de genes analizados tras el filtrado CPM"
+    )
+)
+
+show_table(
+    saved_files,
+    caption = "Ficheros guardados para reutilizar en la tarea 5"
+)
+```

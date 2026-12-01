@@ -1,0 +1,448 @@
+---
+title: "Tarea 5: Análisis de grupos de genes"
+author: "Pablo Gimeno Sorribes"
+format:
+  html:
+    toc: true
+    toc-title: "Índice"
+execute:
+  echo: true
+  warning: false
+  message: false
+---
+
+# Objetivo
+
+Se analizan grupos de genes en los datos de microarrays y RNA-Seq obtenidos en
+las tareas previas. Se usan colecciones GO y KEGG de *Homo sapiens*, análisis de
+sobre-representación con `tami::overRepresentation()` y análisis de grupos de
+genes con `tami::GeneSetTest()` siguiendo la metodología de los cuestionarios.
+
+```{r}
+library(Biobase)
+library(edgeR)
+library(tami)
+library(EnrichmentBrowser)
+library(knitr)
+library(SummarizedExperiment)
+```
+
+```{r}
+load("../datasets/hsa_go.rda")
+
+kegg_hs <- getGenesets(
+  org = "hsa",
+  db = "kegg",
+  gene.id.type = "ENTREZID",
+  return.type = "list"
+)
+
+microarray <- readRDS("../datasets/GSE30335/tarea3/GSE30335_tarea3_resultados.rds")
+rnaseq <- readRDS("../datasets/PRJNA1451864/tarea4/PRJNA1451864_tarea4_resultados.rds")
+
+eset_microarray <- microarray$eset
+
+# Preparo los datos para usarlos con GeneSetTest()
+
+# Calculo la matriz de expresión RNA-Seq como logCPM
+rnaseq_logcpm <- edgeR::cpm(rnaseq$dge, log = TRUE, prior.count = 2)
+
+# Extraigo la información fenotípica del SummarizedExperiment
+rnaseq_pheno <- as.data.frame(SummarizedExperiment::colData(rnaseq$se_glm))
+
+# Reordeno rneseq_pheno para que sus filas estén en el mismo orden que las columnas
+# de rnaseq_logcpm
+rnaseq_pheno <- rnaseq_pheno[colnames(rnaseq_logcpm), , drop = FALSE]
+
+# Extraigo la información de los genes del objeto DGEList
+rnaseq_features <- rnaseq$dge$genes
+
+# Reordeno la anotación génica para que las filas correspondan con las filas
+# de la matriz de expresión
+rnaseq_features <- rnaseq_features[rownames(rnaseq_logcpm), , drop = FALSE]
+
+# Construyo el ExpressionSet()
+eset_rnaseq <- ExpressionSet(
+  assayData = rnaseq_logcpm,
+  phenoData = AnnotatedDataFrame(rnaseq_pheno),
+  featureData = AnnotatedDataFrame(rnaseq_features)
+)
+
+
+# Función auxiliar para poder usar tami::overRepresentation() con mis datos
+edgeR_to_deo <- function(tab, fdr = 0.05) {
+  # Tabla de resultados
+  tab <- tab[!is.na(tab$ENTREZID) & tab$ENTREZID != "", , drop = FALSE]
+# Elimina genes sin ENTREZID
+  tab <- tab[!duplicated(tab$ENTREZID), , drop = FALSE]
+
+  # Creo manualmente un objeto de la clase "DifferentialExpressionOutput()",
+  # que es la que espera tami para estos análisis
+  methods::new(
+    "DifferentialExpressionOutput",
+
+    # Guardo la información de la anotación
+    GeneData = data.frame(
+      ENSEMBL = tab$ENSEMBL_ID,
+      SYMBOL = tab$SYMBOL,
+      ENTREZID = as.character(tab$ENTREZID),
+      row.names = rownames(tab)
+    ),
+
+    # Guardo la información relevante del análisis
+    GeneStat = data.frame(
+      statistic = tab$LR,
+      rawp = tab$PValue,
+      adjp = tab$FDR,
+      qval = tab$FDR,
+      row.names = rownames(tab)
+    ),
+    
+    # Añado metadatos
+    fdr = fdr, # umbral de FDR = 0.05
+    foutput = "edgeR_glm_type",
+    userGeneSet = character(0),
+    correction = "BH", # Corrección es Benjamini-Hochberg (HB)
+    test = "edgeR_glmLRT", # El test viene de un GLM con edgeR
+    association = character(0),
+    nulldistr = character(0),
+    exprm = matrix(numeric(0), nrow = 0, ncol = 0),
+    groups = factor(character(0)),
+    type = "type"
+  )
+}
+
+# Funciones auxiliares para añadir enlaces HTML a los grupos analizados.
+gene_set_ids <- function(tab) {
+  if ("ID" %in% colnames(tab)) {
+    as.character(tab$ID)
+  } else if ("id" %in% colnames(tab)) {
+    as.character(tab$id)
+  } else {
+    rownames(tab)
+  }
+}
+
+add_go_links <- function(tab) {
+  ids <- gene_set_ids(tab)
+  ids <- sub(".*(GO:[0-9]+).*", "\\1", ids)
+  tab$enlace <- tami::go2url(ids)
+  tab
+}
+
+add_kegg_links <- function(tab) {
+  ids <- gene_set_ids(tab)
+  ids <- sub(".*(hsa[0-9]{5}).*", "\\1", ids)
+  tab$enlace <- tami::kegg2url(ids)
+  tab
+}
+
+reported_groups <- function(tab, fdr = 0.05, n = 10) {
+  sig <- tab[tab[, "adjp"] < fdr, , drop = FALSE]
+  if (nrow(sig) > 0) {
+    tab <- sig
+  }
+  tab <- tab[order(tab[, "adjp"], tab[, "rawp"]), , drop = FALSE]
+  utils::head(tab, n)
+}
+```
+
+# Colecciones De Genes
+
+```{r}
+ngs_go <- sapply(hsa_go, length)
+ngs_kegg <- sapply(kegg_hs, length)
+
+colecciones <- data.frame(
+  coleccion = c("GO", "KEGG"),
+  grupos = c(length(ngs_go), length(ngs_kegg)),
+  genes_por_grupo_media = round(c(mean(ngs_go), mean(ngs_kegg)), 2),
+  grupos_mas_de_5_genes = c(sum(ngs_go > 5), sum(ngs_kegg > 5)),
+  grupos_un_gen = c(sum(ngs_go == 1), sum(ngs_kegg == 1)),
+  grupos_entre_5_y_100_genes = c(
+    sum(ngs_go > 5 & ngs_go < 100),
+    sum(ngs_kegg > 5 & ngs_kegg < 100)
+  )
+)
+
+kable(colecciones)
+```
+
+# Análisis De Sobre-Representación
+
+Para microarrays se define la expresión diferencial con `dema()` sobre el
+`ExpressionSet` normalizado por RMA, usando test t moderado, corrección de
+Benjamini-Hochberg y `fdr = 0.05`. Para RNA-Seq se reutiliza el contraste GLM de
+`edgeR` calculado en la tarea 4 (`treatment - control` ajustado por `target_gene`
+y `replicate`), porque esos resultados respetan el modelo de conteos y el diseño
+experimental. Después se aplica `overRepresentation()` con tamaños de grupo entre
+10 y 10000 genes.
+
+```{r}
+microarray_de <- tami::dema(
+  x = eset_microarray,
+  y = "type",
+  test = rowtmod,
+  correction = "BH",
+  fdr = 0.05
+)
+
+rnaseq_de <- edgeR_to_deo(rnaseq$glm$tt_type, fdr = 0.05)
+
+microarray_go_ora <- tami::overRepresentation(
+  microarray_de,
+  minsize = 10,
+  maxsize = 10000,
+  correction = "BH",
+  GeneSetList = hsa_go,
+  id = "ENTREZID"
+)
+microarray_go <- add_go_links(tidy(microarray_go_ora))
+
+microarray_kegg_ora <- tami::overRepresentation(
+  microarray_de,
+  minsize = 10,
+  maxsize = 10000,
+  correction = "BH",
+  GeneSetList = kegg_hs,
+  id = "ENTREZID"
+)
+microarray_kegg <- add_kegg_links(tidy(microarray_kegg_ora))
+
+rnaseq_go_ora <- tami::overRepresentation(
+  rnaseq_de,
+  minsize = 10,
+  maxsize = 10000,
+  correction = "BH",
+  GeneSetList = hsa_go,
+  id = "ENTREZID"
+)
+rnaseq_go <- add_go_links(tidy(rnaseq_go_ora))
+
+rnaseq_kegg_ora <- tami::overRepresentation(
+  rnaseq_de,
+  minsize = 10,
+  maxsize = 10000,
+  correction = "BH",
+  GeneSetList = kegg_hs,
+  id = "ENTREZID"
+)
+rnaseq_kegg <- add_kegg_links(tidy(rnaseq_kegg_ora))
+```
+
+## Respuestas ORA
+
+```{r}
+resumen_ora <- data.frame(
+  datos = c("Microarray", "Microarray", "RNA-Seq", "RNA-Seq"),
+  coleccion = c("GO", "KEGG", "GO", "KEGG"),
+  grupos_analizados = c(
+    nrow(microarray_go),
+    nrow(microarray_kegg),
+    nrow(rnaseq_go),
+    nrow(rnaseq_kegg)
+  ),
+  grupos_significativos_fdr_0_05 = c(
+    sum(microarray_go[, "adjp"] < 0.05),
+    sum(microarray_kegg[, "adjp"] < 0.05),
+    sum(rnaseq_go[, "adjp"] < 0.05),
+    sum(rnaseq_kegg[, "adjp"] < 0.05)
+  ),
+  grupos_significativos_fdr_0_5 = c(
+    sum(microarray_go[, "adjp"] < 0.5),
+    sum(microarray_kegg[, "adjp"] < 0.5),
+    sum(rnaseq_go[, "adjp"] < 0.5),
+    sum(rnaseq_kegg[, "adjp"] < 0.5)
+  ),
+  grupos_OR_mayor_3 = c(
+    sum(microarray_go[, "OR"] > 3),
+    sum(microarray_kegg[, "OR"] > 3),
+    sum(rnaseq_go[, "OR"] > 3),
+    sum(rnaseq_kegg[, "OR"] > 3)
+  )
+)
+
+kable(resumen_ora)
+```
+
+En las siguientes tablas se muestran, como máximo, los 10 grupos significativos
+con menor p-valor ajustado para cada colección y conjunto de datos. Si no hay
+grupos significativos al umbral indicado, se muestran los 10 grupos con menor
+p-valor ajustado. La columna `enlace` se genera con `tami::go2url()` para GO y
+`tami::kegg2url()` para KEGG.
+
+### Microarray GO
+
+```{r}
+kable(reported_groups(microarray_go), escape = FALSE)
+```
+
+### Microarray KEGG
+
+```{r}
+kable(reported_groups(microarray_kegg), escape = FALSE)
+```
+
+### RNA-Seq GO
+
+```{r}
+kable(reported_groups(rnaseq_go), escape = FALSE)
+```
+
+### RNA-Seq KEGG
+
+```{r}
+kable(reported_groups(rnaseq_kegg), escape = FALSE)
+```
+
+# Análisis De Grupos De Genes
+
+Se aplica `GeneSetTest()` sobre la colección GO con la configuración del
+cuestionario: test t moderado, asociación por estadístico, distribución nula por
+aleatorización, contraste autocontenido y competitivo, tamaños entre 5 y 200
+genes, agregación por la media y semilla fija. En microarrays se usa directamente
+el `ExpressionSet` normalizado por RMA. En RNA-Seq se usa un `ExpressionSet`
+con logCPM filtrados y normalizados derivados del objeto `DGEList` de la tarea 4,
+evitando aplicar el test sobre conteos crudos.
+
+```{r}
+microarray_gsea_self <- GeneSetTest(
+  x = eset_microarray,
+  y = "type",
+  test = rowtmod,
+  association = "statistic",
+  correction = "BH",
+  GeneNullDistr = "randomization",
+  GeneSetNullDistr = "self-contained",
+  alternative = "less",
+  nmax = 100,
+  id = "ENTREZID",
+  gsc = hsa_go,
+  minsize = 5,
+  maxsize = 200,
+  descriptive = mean,
+  seed = 123
+)
+microarray_gsea_self <- add_go_links(tidy(microarray_gsea_self))
+
+microarray_gsea_comp <- GeneSetTest(
+  x = eset_microarray,
+  y = "type",
+  test = rowtmod,
+  association = "statistic",
+  correction = "BH",
+  GeneNullDistr = "randomization",
+  GeneSetNullDistr = "competitive",
+  alternative = "less",
+  nmax = 100,
+  id = "ENTREZID",
+  gsc = hsa_go,
+  minsize = 5,
+  maxsize = 200,
+  descriptive = mean,
+  seed = 123
+)
+microarray_gsea_comp <- add_go_links(tidy(microarray_gsea_comp))
+
+rnaseq_gsea_self <- GeneSetTest(
+  x = eset_rnaseq,
+  y = "type",
+  test = rowtmod,
+  association = "statistic",
+  correction = "BH",
+  GeneNullDistr = "randomization",
+  GeneSetNullDistr = "self-contained",
+  alternative = "less",
+  nmax = 100,
+  id = "ENTREZID",
+  gsc = hsa_go,
+  minsize = 5,
+  maxsize = 200,
+  descriptive = mean,
+  seed = 123
+)
+rnaseq_gsea_self <- add_go_links(tidy(rnaseq_gsea_self))
+
+rnaseq_gsea_comp <- GeneSetTest(
+  x = eset_rnaseq,
+  y = "type",
+  test = rowtmod,
+  association = "statistic",
+  correction = "BH",
+  GeneNullDistr = "randomization",
+  GeneSetNullDistr = "competitive",
+  alternative = "less",
+  nmax = 100,
+  id = "ENTREZID",
+  gsc = hsa_go,
+  minsize = 5,
+  maxsize = 200,
+  descriptive = mean,
+  seed = 123
+)
+rnaseq_gsea_comp <- add_go_links(tidy(rnaseq_gsea_comp))
+```
+
+## Respuestas GSEA
+
+```{r}
+resumen_gsea <- data.frame(
+  pregunta = c(
+    "Microarray autocontenido significativo con FDR 0.01",
+    "Microarray competitivo significativo con FDR 0.01",
+    "Microarray significativo en ambos contrastes con FDR 0.01",
+    "Microarray con p-valor competitivo menor que autocontenido",
+    "RNA-Seq autocontenido significativo con FDR 0.01",
+    "RNA-Seq competitivo significativo con FDR 0.01",
+    "RNA-Seq significativo en ambos contrastes con FDR 0.01",
+    "RNA-Seq con p-valor competitivo menor que autocontenido"
+  ),
+  respuesta = c(
+    sum(microarray_gsea_self[, "adjp"] < 0.01),
+    sum(microarray_gsea_comp[, "adjp"] < 0.01),
+    sum(microarray_gsea_self[, "adjp"] < 0.01 & microarray_gsea_comp[, "adjp"] < 0.01),
+    sum(microarray_gsea_comp[, "rawp"] < microarray_gsea_self[, "rawp"]),
+    sum(rnaseq_gsea_self[, "adjp"] < 0.01),
+    sum(rnaseq_gsea_comp[, "adjp"] < 0.01),
+    sum(rnaseq_gsea_self[, "adjp"] < 0.01 & rnaseq_gsea_comp[, "adjp"] < 0.01),
+    sum(rnaseq_gsea_comp[, "rawp"] < rnaseq_gsea_self[, "rawp"])
+  )
+)
+
+kable(resumen_gsea)
+```
+
+También se incluyen enlaces GO para los grupos significativos detectados con
+`GeneSetTest()`.
+
+### Microarray GO Autocontenido
+
+```{r}
+kable(reported_groups(microarray_gsea_self, fdr = 0.01), escape = FALSE)
+```
+
+### Microarray GO Competitivo
+
+```{r}
+kable(reported_groups(microarray_gsea_comp, fdr = 0.01), escape = FALSE)
+```
+
+### RNA-Seq GO Autocontenido
+
+```{r}
+kable(reported_groups(rnaseq_gsea_self, fdr = 0.01), escape = FALSE)
+```
+
+### RNA-Seq GO Competitivo
+
+```{r}
+kable(reported_groups(rnaseq_gsea_comp, fdr = 0.01), escape = FALSE)
+```
+
+# Conclusión
+
+El análisis ORA resume qué grupos GO y KEGG contienen más genes significativos
+de los esperados por azar. El análisis con `GeneSetTest()` contrasta los grupos
+GO usando la distribución nula autocontenida y competitiva. En las tablas se
+muestran los grupos ordenados por p-valor ajustado y los enlaces directos a GO o
+KEGG generados con `go2url()` y `kegg2url()`.

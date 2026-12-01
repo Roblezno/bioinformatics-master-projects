@@ -1,0 +1,127 @@
+# 🧬 Guía de configuración del entorno de la asignatura: R  y Bioconductor vía Conda
+
+**Filosofía de esta guía:** Nunca forzar la última versión de R si rompe Bioconductor, nunca compilar paquetes complejos de C++ directamente desde R, y aislar siempre el entorno del sistema operativo.
+
+---
+
+### Paso 1: Crear los "Cimientos" del Entorno
+
+En lugar de instalar solo R, vamos a crear un entorno que incluya **R 4.4** (la versión más estable actualmente para esta lista) junto con todos los compiladores de sistema (`C`, `C++`, `Fortran`) y las librerías base. Esto evitará el error `non-zero exit status`.
+
+Abre tu terminal y ejecuta:
+
+```bash
+conda create -n curso_bio -c conda-forge -c bioconda r-base=4.4 c-compiler cxx-compiler gfortran make pkg-config libcurl openssl libxml2 r-languageserver
+```
+
+Una vez termine, activa el entorno:
+
+```bash
+conda activate curso_bio
+```
+
+---
+
+### Paso 2: Instalación de binarios pesados
+
+Conda que descargua las versiones **ya compiladas** de casi toda la, incluyendo las bases de datos genómicas masivas.
+
+```bash
+conda install -c conda-forge -c bioconda \
+  r-systemfonts r-data.table r-textshaping r-v8 r-ragg r-juicyjuice r-httpuv \
+  r-gert r-haven r-pkgdown r-shiny r-usethis r-miniui r-desctools r-shinyfiles \
+  r-gt r-devtools r-hmisc r-vcdextra r-factominer r-ggpubr r-factoextra r-xml \
+  r-igraph r-png r-rcurl r-ggforce r-gridtext r-gridsvg r-latticeextra r-rentrez \
+  r-scatterpie r-ggtext r-svglite r-restfulr r-seqinr r-effects r-gmodels \
+  bioconductor-xvector bioconductor-sparsearray bioconductor-genomicranges \
+  bioconductor-biostrings bioconductor-delayedarray bioconductor-keggrest \
+  bioconductor-rsamtools bioconductor-annotationfilter bioconductor-summarizedexperiment \
+  bioconductor-annotationdbi bioconductor-biomart bioconductor-genomicalignments \
+  bioconductor-rtracklayer bioconductor-bsgenome bioconductor-genomicfeatures \
+  bioconductor-txdbmaker bioconductor-variantannotation bioconductor-ensembldb \
+  bioconductor-biovizbase bioconductor-organismdbi bioconductor-genefilter \
+  bioconductor-geneplotter bioconductor-category bioconductor-gostats \
+  bioconductor-oligo bioconductor-allmll bioconductor-affycoretools \
+  bioconductor-affyplm bioconductor-arrayqualitymetrics bioconductor-gcrma \
+  bioconductor-geoquery bioconductor-arrayexpress bioconductor-gseabase \
+  bioconductor-enrichmentbrowser bioconductor-clusterprofiler bioconductor-dose \
+  bioconductor-annotate bioconductor-go.db bioconductor-hgu133bcdf \
+  bioconductor-hgu95av2.db bioconductor-hgu133plus2.db bioconductor-hgu133a.db \
+  bioconductor-hgu133plus2probe bioconductor-hgug4112a.db bioconductor-ath1121501.db \
+  bioconductor-pd.mogene.1.0.st.v1 bioconductor-ygs98.db bioconductor-org.hs.eg.db \
+  bioconductor-org.sc.sgd.db bioconductor-org.mm.eg.db bioconductor-org.dm.eg.db \
+  bioconductor-org.rn.eg.db bioconductor-homo.sapiens bioconductor-mus.musculus \
+  bioconductor-txdb.hsapiens.ucsc.hg19.knowngene bioconductor-txdb.dmelanogaster.ucsc.dm3.ensgene \
+  bioconductor-txdb.scerevisiae.ucsc.saccer3.sgdgene bioconductor-bsgenome.hsapiens.ucsc.hg19 \
+  bioconductor-bsgenome.dmelanogaster.ucsc.dm3 bioconductor-genelendatabase \
+  bioconductor-reportingtools bioconductor-shortread bioconductor-gviz \
+  bioconductor-edaseq bioconductor-rtcga bioconductor-deseq2 bioconductor-affyio \
+  bioconductor-rhtslib bioconductor-affy bioconductor-ggtree bioconductor-impute \
+  bioconductor-golubesets
+```
+
+---
+
+### Paso 3: Paquetes conflictivos
+
+Hay un puñado de paquetes que Conda no tiene o que causan choques de versiones (como `parathyroidSE`). Entra a la consola de R escribiendo `R` en la terminal y ejecuta lo siguiente. 
+
+**Importante:** se usa `update = FALSE` para que R no rompa la armonía de dependencias que Conda acaba de crear.
+
+```R
+# 1. Configurar el servidor global (evitamos caídas regionales)
+options(repos = c(CRAN = "[https://cloud.r-project.org/](https://cloud.r-project.org/)"))
+
+# 2. Instalar paquete ausente en Conda
+install.packages("UsingR")
+
+# 3. Instalar gestor de Bioconductor y los rebeldes sin actualizar el resto
+if (!requireNamespace("BiocManager", quietly = TRUE)) {
+    install.packages("BiocManager")
+}
+BiocManager::install(c("ggbio", "SRAdb", "parathyroidSE"), update = FALSE, ask = FALSE)
+```
+
+*(Nota: El paquete `simpleaffy` se omite de forma intencionada en toda la guía por estar obsoleto y retirado oficialmente de los repositorios modernos de Bioconductor).*
+
+---
+
+### Paso 4: Testando que todo esté ok
+
+Sin salir de la consola de R, copia y pega este bloque final. Intentará cargar todos los paquetes en la memoria RAM para confirmar que no hay errores ocultos de C++.
+
+```R
+paquetes_nivel_2 <- c(
+  "Biobase", "IRanges", "multtest", "genefilter", "geneplotter", "limma",
+  "Category", "GOstats", "qvalue", "impute", "oligo", "golubEsets", "siggenes",
+  "ALLMLL", "ALL", "affy", "affycoretools", "affyPLM", "arrayQualityMetrics", "gcrma",
+  "GEOquery", "ArrayExpress", "GSEABase", "GSA", "GSEAlm", "EnrichmentBrowser",
+  "clusterProfiler", "DOSE", "AnnotationDbi", "biomaRt", "rtracklayer", "annotate",
+  "GO.db", "hgu133bcdf", "hgu95av2.db", "hgu133plus2.db", "hgu133a.db",
+  "hgu133plus2probe", "hgug4112a.db", "ath1121501.db", "pd.mogene.1.0.st.v1",
+  "ygs98.db", "org.Hs.eg.db", "org.Sc.sgd.db", "org.Mm.eg.db", "org.Dm.eg.db",
+  "org.Rn.eg.db", "Homo.sapiens", "OrganismDbi", "Mus.musculus",
+  "TxDb.Hsapiens.UCSC.hg19.knownGene", "TxDb.Dmelanogaster.UCSC.dm3.ensGene",
+  "TxDb.Scerevisiae.UCSC.sacCer3.sgdGene", "txdbmaker", "BSgenome",
+  "BSgenome.Hsapiens.UCSC.hg19", "BSgenome.Dmelanogaster.UCSC.dm3", "KEGGREST",
+  "geneLenDataBase", "ReportingTools", "Rgraphviz", "Biostrings", "ShortRead",
+  "Rsamtools", "GenomicRanges", "GenomicAlignments", "GenomicFeatures",
+  "SummarizedExperiment", "Gviz", "EDASeq", "SRAdb", "parathyroidSE", "RTCGA",
+  "edgeR", "DESeq2", "seqinr", "biobroom", "ROC", "ggbio", "knitr", "rmarkdown", 
+  "reactable", "UsingR", "nhstplot", "DescTools", "combinat", "cluster", "devtools", 
+  "roxygen2", "pacman", "pbapply", "xtable", "Rlab", "R.matlab", "Hmisc", "ggplot2", 
+  "reshape", "ggfortify", "ggdendro", "factoextra", "shinyFiles", "gplm", "vcd", 
+  "vcdExtra", "spatstat", "car", "effects", "gmodels", "fortunes", "broom"
+)
+
+resultados <- sapply(paquetes_nivel_2, function(pkg) {
+  suppressPackageStartupMessages(require(pkg, character.only = TRUE, quietly = TRUE))
+})
+fallos <- names(resultados[!resultados])
+
+if(length(fallos) == 0) {
+  message("Entorno configurado al 100%.")
+} else {
+  message("🔴 Faltan por cargar:\n"); print(fallos)
+}
+```

@@ -1,0 +1,59 @@
+name: bioest
+channels:
+  - conda-forge
+  - bioconda
+  - defaults
+dependencies:
+  # --- 1. Núcleo de R y Compilación ---
+  - r-base=4.5.2   # <--- ACTUALIZADO
+  - r-essentials
+  - make
+  - compilers
+
+  # --- 2. Herramientas Bioinformáticas ---
+  - sra-tools
+  - samtools
+  - bowtie2
+  - pandoc
+
+  # --- 3. Librerías del Sistema ---
+  - cairo
+  - fftw
+  - libxml2
+  - libcurl
+  - openssl
+  - graphviz
+
+  # --- 4. Paquetes de R para Sistema y Gráficos ---
+  - r-curl
+  - r-openssl
+  - r-xml2
+  - r-cairo
+  - r-markdown
+  - r-fftw
+  - r-gert
+  - r-usethis
+
+  # --- 5. Paquetes PESADOS de Bioconductor ---
+  - bioconductor-rgraphviz
+  - bioconductor-deseq2
+  - bioconductor-edaseq
+  - bioconductor-limma
+  - bioconductor-affy
+  - bioconductor-complexheatmap
+  - bioconductor-genefilter
+  - bioconductor-biostrings
+  - bioconductor-genomicranges
+  - bioconductor-rsamtools
+  - bioconductor-shortread
+  - bioconductor-biobase
+  - bioconductor-iranges
+
+  # --- 6. Herramientas para VS Code ---
+  - r-languageserver
+  - r-httpgd
+  - r-devtools
+  - python
+  - pip
+  - pip:
+    - radian

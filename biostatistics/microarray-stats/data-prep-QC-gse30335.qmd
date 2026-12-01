@@ -1,0 +1,223 @@
+---
+title: "Descarga y preparación de un expressionset de un microarray"
+author: "Pablo Gimeno Sorribes"
+format:
+    pdf:
+        toc: true
+        toc-tittle: "Indice"
+        number-sections: true
+        color-links: true
+execute:
+    eval: false
+---
+
+
+# Construyendo el ExpressionSet
+## Librerías
+```{r}
+library(GEOquery)
+library(affy)
+library(arrayQualityMetrics)
+library(geneplotter)
+library(limma)
+```
+
+## Carga de datos
+```{r}
+## Carga de datos
+setwd("./datasets")
+gcel <- getGEOSuppFiles("GSE30335")
+setwd('./GSE30335')
+system("tar xvf GSE30335_RAW.tar")
+
+gse30335raw <- ReadAffy()
+save(gse30335raw, file = "gse30335raw.rda")
+setwd("../..")
+```
+
+## Control de calidad
+```{r}
+arrayQualityMetrics(expressionset = gse30335raw,
+                    outdir = "./outputs/gse30335rawQM",
+                    force = TRUE,
+                    do.logtransformations = TRUE)
+
+```
+
+## Normalización de datos
+Corrección de fondo con RMA
+```{r}
+gse30335rma <- rma(gse30335raw)
+```
+
+Graficado con geneplotter
+```{r}
+png("./outputs/gse30335rma_multidensity_plot.png")
+multidensity(exprs(gse30335rma))
+dev.off()
+```
+
+Boxplot sencillo
+```{r}
+png("./outputs/gse30335rma_boxplot.png")
+graphics::boxplot(exprs(gse30335rma))
+dev.off()
+```
+
+## Pre-procesado y carga de datos fenotípicos del estudio
+Descargo los datos completos procesados por los investigadores con getGEO. Podría
+también descargar los datos en forma de tablas csv como alternativa.
+```{r}
+# pData(gse30335rma) # No tenemos pData
+gse <- getGEO("GSE30335")
+# pData(gse[[1]]) # Estos datos si son útiles
+# gse30335
+# Quito la extensión .CEL.gz de los nombres
+rownames(pData(gse30335rma)) <- 
+    sapply(rownames(pData(gse30335rma)),
+        function(x) unlist(strsplit(x, split=".CEL."))[2])
+
+# Compruebo que los nombres ahora son los mismos que los procesados que 
+# acabo de obtener
+all(rownames(pData(gse30335rma)) == rownames(pData(gse[[1]]))) 
+
+# Cargo la pData de gse en mi expression set
+pData(gse30335rma) <- pData(gse[[1]])
+gse30335 <- gse30335rma # para tener claro que son los datos ya preprocesados
+
+# Alrternativa csv
+# pd0 = read.csv(paste0(dirTamiData,”GSE198668_metadata.csv”),
+# header=TRUE,row.names =”ID”)
+```
+
+## Cambiar el nombre de la variable fenotípica y sus niveles
+Cambio el nombre de la variable fenotípica a "type" (Antes occupation:ch1)
+```{r}
+# Primero listo las variables
+varLabels(gse30335)
+# Compruebo el head de pData para ver cuál tiene mis grupos de interés
+head(pData(gse30335))
+
+# Cambio el nombre a type para que sea seq_type, 
+# variable para el tipo de seq (RNA)
+names(pData(gse30335))[names(pData(gse30335)) == "type"] <- "seq_type"
+
+# Le doy el nombre type a la variable fenotípica de interés
+names(pData(gse30335))[names(pData(gse30335)) == "occupation:ch1"] <- "type" 
+varLabels(gse30335) # Compruebo que esté cambiado
+```
+
+Ahora cambio los niveles de factor de mi variable: 
+"Manual Worker = control | Farmworker = treatment"
+
+```{r}
+gse30335$type <- factor(gse30335$type, 
+                    levels = c("Manual Worker", "Farmworker"),        
+                    labels = c("control", "treatment"))   
+```
+
+## Incluir anotaciones de AnnotationDbi
+Tengo que preparar los diccionarios con la información que quiero introducir como
+anotaciones primero.
+```{r}
+# Cargo los paquetes necesarios
+pacman::p_load("Biobase", "AnnotationDbi", "BiocGenerics")
+Biobase::annotation(gse30335) # hgu133plus2
+pacman::p_load("hgu133plus2")
+# Carga el diccionario con información sobre el chipset utilizado
+require(hgu133plus2.db)
+
+# NOTE: Miro los datos que puedo consultar en el diccionario
+# columns(hgu133plus2.db)
+# keytypes(hgu133plus2.db) # mismo que columnas
+
+# NOTE: Para ver datos de alguno de sus componentes
+# head(keys(hgu133plus2.db, keytype = "ENSEMBL"))
+
+# Identificadores affy
+# head(featureNames(gse30335))
+# Compruebo si coinciden con los del chipset hgu133plus2
+table(featureNames(gse30335) == keys(hgu133plus2.db,keytype="PROBEID"))
+
+# A veces puede que no coincidan los PROBEID con los que técnicamente 
+# tiene el diccionario. Esto puede pasar porque están guardados en 
+# el eset en otro orden o algo
+# control <- which(featureNames(gse30335) != keys(hgu133plus2.db, 
+                                             #keytype = "PROBEID"))
+# control
+# head(featureNames(gse30335)[control])
+```
+
+Ahora si, cargo las anotaciones
+```{r}
+# Anotar las PROBEID con sus ENTREZID, SYMBOL, GENENAME Y ENSEMBL
+anotaciones <- AnnotationDbi::select(
+  hgu133plus2.db, 
+  keys = featureNames(eset), 
+  columns = c("ENTREZID", "SYMBOL", "GENENAME", "ENSEMBL"), 
+  keytype = "PROBEID"
+)
+```
+
+Tras anotar, compruebo y elimino si es necesario las correspondencias múltiples
+```{r}
+# Hay más filas en anotaciones, tenemos correspondencias múltiples
+dim(anotaciones)
+dim(gse30335)
+
+b <- which(table(anotaciones[,1]) > 1) # Sondas con correspondencia múltiple
+# Identifico que filas son las duplicadas
+sel <- is.element(anotaciones[,1], names(b))
+# Tabla de frecuencias de las sondas duplicadas
+table(table(anotaciones[sel, 1]))
+
+#Me quedo con la primera aparición
+c1 <- match(unique(anotaciones[,1]), anotaciones[,1])
+# Guardo el resultado en una nueva variable
+anotaciones1 <- anotaciones[c1,]
+```
+
+Ahora voy a sincronizar el orden de la nueva tabla de anotaciones con el orden de mi eset original
+```{r}
+indices <- match(featureNames(gse30335),anotaciones1$PROBEID)
+# head(featureNames(gse30335))
+# Reviso que todo está bien
+identical(featureNames(gse30335), anotaciones1$PROBEID)
+
+eset <- gse30335 # Variable final para el eset
+
+fData(eset) <- anotaciones1[indices, ] # Guardo las nuevas anotaciones
+# Compruebo
+all.equal(fData(eset)$PROBEID, featureNames(eset))
+# eset
+# fvarLabels(eset) # Compruebo que las nuevas variables están
+```
+
+## Incorporar información del experimento en experimentData
+```{r}
+data = new("MIAME",
+    name = "Satterwhite LL, Lucas JE, Darby MK",
+    lab = "Department of Civil and Environmental Engineering",
+    contact ="lisa.satterwhite@duke.edu",
+    title = "Genomic Signatures for Pesticide Exposure in Latino Farmworkers",
+    abstract ="We tested the hypothesis that differential gene expression in 
+whole blood will reveal candidate blood biomarkers for exposure 
+to agricultural pesticides and herbicides. Blood gene expression in male 
+Latino farmworkers, where chronic pesticide exposure is occupational, 
+was compared to blood gene expression in age and gender matched 
+Latino manual workers. We identified an expression signature for farmwork,
+differential expression in genes that correlated with levels of urinary 
+pesticide metabolites, alterations in axonal guidance pathways and 
+statistical models that link farmworker differential expression 
+to Parkinson's disease.",
+    url = "https://www.ncbi.nlm.nih.gov/geo/query/acc.cgi?acc=gse30335",
+)
+
+experimentData(eset) <- data
+```
+
+## Guardando el expressionset para futuro acceso
+```{r}
+saveRDS(eset, file = "./tareas_entregables/gse30335.rds")
+```
+

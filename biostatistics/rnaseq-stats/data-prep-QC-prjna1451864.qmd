@@ -1,0 +1,479 @@
+---
+title: "Tarea 2: Preparación de un RNA-Seq (PRJNA1451864)"
+author: "Pablo Gimeno Sorribes"
+format:
+    pdf:
+        toc: true
+        toc-tittle: "Indice"
+        number-sections: true
+        color-links: true
+execute:
+    eval: false
+---
+
+# Objetivos
+En esta tarea bajos a elegir un experimento de RNA-Seq que utilizaremos 
+en el resto de las tareas. Bajaremos los datos y contruiremos
+un SummarizedExperiment conteniendo la matriz de conteos así como
+información de los genes y variables fenotípicas.
+
+
+# Tareas
+## Preparación de los datos con SRA-Toolkit y STAR
+```{bash}
+#!/bin/bash
+
+THREADS=8
+
+# Accesion List de mi experimento descargado de:
+# https://www.ncbi.nlm.nih.gov/Traces/study/?acc=PRJNA218851
+# NOTE: Cambiar el PRJN por el del experimento a procesar
+LISTA_SRA="SRR_Acc_List.txt"
+# Directorio donde se va a generar el index del genoma de referencia
+INDEX_DIR="STAR_index"
+
+echo "=== Iniciando Pipeline de RNA-Seq ==="
+date
+
+# NOTE: DESCARGA E INDEXADO DEL GENOMA (GRCh38 - Ensembl)
+if [ ! -d "$INDEX_DIR" ]; then
+    echo "[1/4] Descargando genoma GRCh38 y anotación GTF..."
+    wget -nc ftp://ftp.ensembl.org/pub/release-110/fasta/homo_sapiens/ \
+    dna/Homo_sapiens.GRCh38.dna.primary_assembly.fa.gz
+    wget -nc ftp://ftp.ensembl.org/pub/release-110/gtf/homo_sapiens/ \
+    Homo_sapiens.GRCh38.110.gtf.gz
+    
+    echo "Descomprimiendo genoma..."
+    gunzip -f Homo_sapiens.GRCh38.dna.primary_assembly.fa.gz
+    gunzip -f Homo_sapiens.GRCh38.110.gtf.gz
+
+    echo "[2/4] Generando índice con STAR (Esto tomará tiempo y RAM)..."
+    mkdir -p $INDEX_DIR
+    STAR --runThreadN $THREADS \
+         --runMode genomeGenerate \
+         --genomeDir $INDEX_DIR \
+         --genomeFastaFiles Homo_sapiens.GRCh38.dna.primary_assembly.fa \
+         --sjdbGTFfile Homo_sapiens.GRCh38.110.gtf \
+         --sjdbOverhang 99 # Ajustar si tus lecturas son muy cortas
+
+    # Borrar el FASTA y GTF originales si voy muy justo de espacio, 
+    # rm Homo_sapiens.GRCh38.dna.primary_assembly.fa \
+    # Homo_sapiens.GRCh38.110.gtf
+else
+    echo "[1/4] El índice de STAR ya existe. Saltando paso de indexado."
+fi
+
+# NOTE: PROCESAMIENTO MUESTRA A MUESTRA (Descarga -> Fastq -> BAM -> Sort)
+
+if [ ! -f "$LISTA_SRA" ]; then
+    echo "ERROR: No se encuentra el archivo $LISTA_SRA"
+    exit 1
+fi
+
+echo "[3/4] Iniciando procesamiento de muestras..."
+
+while read -r SRR; do
+    # Ignorar líneas vacías
+    [ -z "$SRR" ] && continue 
+
+    echo "--------------------------------------------------------"
+    echo "Procesando muestra: $SRR"
+    echo "--------------------------------------------------------"
+
+    # Descarga con prefetch
+    echo "-> Descargando $SRR con prefetch..."
+    prefetch "$SRR"
+
+    # Conversión a FASTQ
+    echo "-> Convirtiendo a FASTQ..."
+    # Asume que prefetch crea la carpeta ./$SRR/ con el archivo $SRR.sra
+    fastq-dump -I --split-files "${SRR}/${SRR}.sra"
+    
+    # Eliminar el directorio y archivo SRA
+    echo "-> Borrando archivo SRA para liberar espacio..."
+    rm -rf "${SRR}"
+
+    # Alineamiento con STAR
+    echo "-> Alineando con STAR..."
+    STAR --runThreadN $THREADS \
+         --genomeDir $INDEX_DIR \
+         --readFilesIn "${SRR}_1.fastq" \
+         --outFileNamePrefix "${SRR}_" \
+         --outSAMtype BAM Unsorted
+
+    # Eliminar los archivos FASTQ
+    echo "-> Borrando archivos FASTQ..."
+    rm "${SRR}_1.fastq"
+
+    # Ordenar con samtools
+    echo "-> Ordenando BAM con samtools..."
+    # El archivo de salida de STAR será ${SRR}_Aligned.out.bam
+    samtools sort -@ $THREADS -o "${SRR}_sort.bam" "${SRR}_Aligned.out.bam"
+
+    # Eliminar el BAM sin ordenar
+    echo "-> Borrando BAM sin ordenar..."
+    rm "${SRR}_Aligned.out.bam"
+
+    # Limpieza de los logs de STAR
+    rm -rf "${SRR}_Log.progress.out" "${SRR}_SJ.out.tab" "${SRR}__STARtmp"
+
+    echo "Muestra $SRR completada con éxito. Archivo final: ${SRR}_sort.bam"
+
+done < "$LISTA_SRA"
+
+echo "=== Pipeline finalizada ==="
+date
+```
+
+## Preparación del SummarizedExperiment
+
+Preparo el SummarizedExperiment siguiendo la metodología del manual del tami
+en el apartado 3.6, pero incorporando paralelización para agilizar el proceso.
+```{r}
+options(warn = 1)
+
+# Cargar todos los paquetes necesarios de una vez
+pacman::p_load(Rsamtools, 
+               GenomicFeatures, 
+               GenomicAlignments, 
+               org.Hs.eg.db, 
+               BiocParallel)
+
+# Configurar la paralelización
+register(MulticoreParam(workers = 8))
+
+# Cargar el archivo de anotación genómica (GTF)
+gtfFile = 
+    "/home/gisopa/estadistica-rnaseq/prjna1451864/Homo_sapiens.GRCh38.110.gtf"
+# Usamos format="gtf" para evitar el error de los "ID"
+txdb = txdbmaker::makeTxDbFromGFF(gtfFile, format="gtf")
+
+# Extraer las coordenadas de los exones agrupados por gen
+genes = exonsBy(txdb, by="gene")
+
+# Preparar la lista de archivos BAM
+indir = getwd()
+files = list.files(indir, pattern = '*sort.bam')
+
+# Configuramos la lectura de los BAMs. 
+# yieldSize=2000000 para que la memoria RAM no colapse con archivos pesados
+bamLst = BamFileList(files, 
+                     index=character(), 
+                     obeyQname=TRUE, 
+                     yieldSize=2000000)
+
+# Generar la matriz de conteos (SummarizedExperiment)
+# Al tener cargado BiocParallel, esta función usará los núcleos indicados
+PRJNA1451864 = summarizeOverlaps(features = genes, 
+                                 read=bamLst, 
+                                 mode="Union", 
+                                 singleEnd=TRUE,      
+                                 ignore.strand=TRUE)
+
+# Guardar el objeto resultante para análisis posteriores 
+# (DESeq2, edgeR, etc.)
+save(PRJNA1451864, file="PRJNA1451864.rda")
+
+```
+
+## Manejo básico del SumarizedExperiment
+En esta sección realizo algunas de las pruebas que se ejecutan en el manual tami
+para comprobar que el SummarizedExperiment que he generado tiene el formato adecuado
+y lo preparo para los análisis posteriores
+
+### Carga de datos
+Carga de paquetes
+```{r}
+#| eval: true
+#| output: false
+
+library(SummarizedExperiment)
+```
+
+Cargar los datos de rda o tamidata
+```{r}
+#| eval: true
+# rda (datos locales)
+load('../datasets/PRJNA1451864/PRJNA1451864.rda')
+```
+
+### Variables fenotípicas (desde GEO)
+Inicialmente no están cargadas, ya que he procesado solo los datos crudos de la matriz. Tengo que
+incorporar los datos del experimento primero. 
+
+**Librerías**
+```{r}
+#| eval: true
+#| output: false
+library(GEOquery)
+```
+
+Carga de los datos originales procesados por los investigadores
+```{r}
+#| eval: true
+gse <- getGEO("GSE327684", GSEMatrix = TRUE) # Devuelve una lista 
+# Para sacar los datos de la lista:
+geo_data <- gse[[1]]
+# Para extraer los datos fenotípicos:
+pheno_data <- pData(geo_data)
+```
+
+Podemos acceder a los nombres códigos SRX del experimento original así:
+```{r}
+#| eval: true
+head(pheno_data$relation.1)
+```
+
+Y también a los nombres de muestra "BioSample" (SAMN)
+```{r}
+#| eval: true
+head(pheno_data$relation)
+```
+
+
+Y lo comparamos con los nombres que tengo en mi dataset
+```{r}
+#| eval: true
+head(colnames(PRJNA1451864))
+```
+
+Se ve un claro problema, los datos de los invesgitadores son SRX. Esta extensión es del
+diseño lógico del experimento (ej. la librería de secuenciación de la muestra A), y SRR (Run)
+es de la ejecución física en el secuenciador. La relación podría ser 1 a 1 ero a veces un mismo
+experimento (SRX) se secuencia en varias pistas (lanes). Esto genera múltiples SRR para uno solo.
+
+Por otro lado, los nombres de mis columnas terminan con la extensión sort.bam porque heredan el nombre
+de los archivos que procesé. Tendré que eliminar la extensión antes de relacionar las tablas.
+
+### Variables fenotípicas (desde la SraRunTable)
+
+Carga en R y preparación:
+
+```{r}
+#| eval: true
+# Cargar los metadatos desde la SraRunTable
+sra_metadata <- read.csv("../datasets/PRJNA1451864/SraRunTable.csv")
+
+# Limpiar los nombres de columnas de mi SummarizedExperiment
+# Quito el _sort.bam
+colnames(PRJNA1451864) <- gsub("_sort.bam$", "", colnames(PRJNA1451864))
+
+# Filtro y ordeno los metadatos para que coincidan con los míos
+rownames(sra_metadata) <- sra_metadata$Run
+sra_metadata_ordenada <- sra_metadata[colnames(PRJNA1451864), ]
+
+# Asigno los datos a mi colData
+colData(PRJNA1451864) <- DataFrame(sra_metadata_ordenada)
+
+# Compruebo el resultado
+head(colData(PRJNA1451864))
+
+```
+
+### Corrigiendo las variables fenotípicas
+
+Aunque existe una variable `treatment`, esta no separa las muestras en dos
+condiciones experimentales. Todas las muestras tienen el valor `DMSO`, por lo que
+no puede usarse para comparar grupos en un GLM.
+
+```{r}
+#| eval: true
+
+table(colData(PRJNA1451864)$treatment)
+```
+
+La serie GEO asociada es `GSE327684`. En GEO, las muestras aparecen con títulos
+del tipo:
+
+| GSM | Título GEO |
+|---|---|
+| GSM9663172 | ASH1L_Induced_R1 |
+| GSM9663173 | ASH1L_Induced_R2 |
+| GSM9663174 | ASH1L_Induced_R3 |
+| GSM9663175 | ASH1L_Uninduced_R1 |
+| GSM9663176 | ASH1L_Uninduced_R2 |
+| GSM9663177 | ASH1L_Uninduced_R3 |
+| GSM9663178 | CHD8_Induced_R1 |
+| GSM9663179 | CHD8_Induced_R2 |
+| GSM9663180 | CHD8_Induced_R3 |
+| GSM9663181 | CHD8_Uninduced_R1 |
+| GSM9663182 | CHD8_Uninduced_R2 |
+| GSM9663183 | CHD8_Uninduced_R3 |
+| GSM9663184 | KMT5B_Induced_R1 |
+| GSM9663185 | KMT5B_Induced_R2 |
+| GSM9663186 | KMT5B_Induced_R3 |
+| GSM9663187 | KMT5B_Uninduced_R1 |
+| GSM9663188 | KMT5B_Uninduced_R2 |
+| GSM9663189 | KMT5B_Uninduced_R3 |
+| GSM9663190 | NRXN1_Induced_R1 |
+
+En la `SraRunTable`, el identificador GSM está en la variable `Library.Name`
+Por tanto, puedo mapear cada `Run` a su `GSM` y de ahí al título GEO.
+
+Voy a crear una tabla manual con los títulos GEO. A partir de esos títulos 
+extraigo cuatro variables nuevas:
+
+- `sample_title`: nombre completo de la muestra en GEO.
+- `target_gene`: gen diana del experimento (`ASH1L`, `CHD8`, `KMT5B` o `NRXN1`).
+- `type` `(condition)`: condición experimental (`control` `(uninduced)` como control/WT o 
+  `treatment` `(induced)` como KO/alterada).
+- `replicate`: réplica biológica (`R1`, `R2` o `R3`).
+
+```{r}
+#| eval: true
+
+sample_title_by_gsm <- c(
+    GSM9663172 = "ASH1L_Induced_R1",
+    GSM9663173 = "ASH1L_Induced_R2",
+    GSM9663174 = "ASH1L_Induced_R3",
+    GSM9663175 = "ASH1L_Uninduced_R1",
+    GSM9663176 = "ASH1L_Uninduced_R2",
+    GSM9663177 = "ASH1L_Uninduced_R3",
+    GSM9663178 = "CHD8_Induced_R1",
+    GSM9663179 = "CHD8_Induced_R2",
+    GSM9663180 = "CHD8_Induced_R3",
+    GSM9663181 = "CHD8_Uninduced_R1",
+    GSM9663182 = "CHD8_Uninduced_R2",
+    GSM9663183 = "CHD8_Uninduced_R3",
+    GSM9663184 = "KMT5B_Induced_R1",
+    GSM9663185 = "KMT5B_Induced_R2",
+    GSM9663186 = "KMT5B_Induced_R3",
+    GSM9663187 = "KMT5B_Uninduced_R1",
+    GSM9663188 = "KMT5B_Uninduced_R2",
+    GSM9663189 = "KMT5B_Uninduced_R3",
+    GSM9663190 = "NRXN1_Induced_R1"
+)
+
+colData(PRJNA1451864)$sample_title <- 
+    sample_title_by_gsm[colData(PRJNA1451864)$Library.Name]
+colData(PRJNA1451864)$target_gene <- 
+    sub("_.*$", "", colData(PRJNA1451864)$sample_title)
+colData(PRJNA1451864)$target_gene <- 
+    factor(colData(PRJNA1451864)$target_gene)
+
+# colData(PRJNA1451864)$condition <- ifelse(
+#     grepl("_Uninduced_", colData(PRJNA1451864)$sample_title),
+#     "uninduced",
+#     "induced"
+# )
+# 
+# colData(PRJNA1451864)$condition <- factor(
+#     colData(PRJNA1451864)$condition,
+#     levels = c("uninduced", "induced")
+# )
+
+colData(PRJNA1451864)$type <- ifelse(
+    grepl("_Uninduced_", colData(PRJNA1451864)$sample_title),
+    "control",
+    "treatment"
+)
+
+colData(PRJNA1451864)$type <- factor(
+    colData(PRJNA1451864)$type,
+    levels = c("control", "treatment")
+)
+
+colData(PRJNA1451864)$replicate <- 
+    sub("^.*_(R[0-9]+)$", "\\1", colData(PRJNA1451864)$sample_title)
+colData(PRJNA1451864)$replicate <- factor(colData(PRJNA1451864)$replicate)
+
+```
+
+### Limpiando las variables
+Hay 22 SRR pero solo 19 muestras GEO. Esto es porque algunas muestras tienen maś
+de una réplica técnica:
+```{r}
+#| eval: true
+table(colData(PRJNA1451864)$Library.Name)
+```
+
+En este caso voy a quedarme solo con una réplica técnica para cada uno, tan
+solo para simplificar los datos un poco. Me quedaré el primer SRR que aparece
+para cada GSM
+
+```{r}
+#| eval: true
+keep_first_run <- !duplicated(colData(PRJNA1451864)$Library.Name)
+se_first <- PRJNA1451864[, keep_first_run]
+
+dim(se_first)
+
+table(colData(se_first)$Library.Name)
+```
+
+Por último voy a eliminar el gen NRX1, porque solo tiene una muestra inducida y 
+no tiene controles uninduced ni réplicas suficientes, con lo que no puedo contrastar.
+```{r}
+#| eval: true
+PRJNA1451864 <- se_first[, colData(se_first)$target_gene != "NRXN1"]
+colData(PRJNA1451864)$target_gene <- droplevels(colData(PRJNA1451864)$target_gene)
+
+metadata_samples <- as.data.frame(colData(PRJNA1451864))
+
+# table(metadata_samples$target_gene, metadata_samples$condition)
+table(metadata_samples$target_gene, metadata_samples$type)
+
+```
+
+### Añadiendo IDs de ENSEMBL y demás información de fila (rowData)
+Al igual que con las variables fenotípicas, no tengo los identificadores ENTREZID.
+Téncicamente si que tengo ENSEMBL por defecto al alinear con STAR, por lo que puedo
+saltarme ese paso. Por otro lado añadiré el ID SYMBOL porque me gusta tenerlo
+en mis análisis.
+
+**Librerías**
+```{r}
+#| eval: true
+#| output: false
+library(org.Hs.eg.db)
+```
+
+Preparación de los datos
+```{r}
+#| eval: true
+
+# Extraer el nombre de las filas
+genes_ids <- rownames(PRJNA1451864)
+
+# Obtener ids SYMBOL usando mapIds
+gene_symbols <- mapIds(
+                       org.Hs.eg.db, # El diccionario a usar
+                       keys = genes_ids,
+                       column = "SYMBOL", # Lo que quiero añadir
+                       keytype = "ENSEMBL", # Lo que tengo
+                       multiVals = "first" # Solo el primero si duplicados
+)
+
+# Obtenemos ENTREZID de la misma forma
+gene_entrez <- mapIds(
+                       org.Hs.eg.db, # El diccionario a usar
+                       keys = genes_ids,
+                       column = "ENTREZID", # Lo que quiero añadir
+                       keytype = "ENSEMBL", # Lo que tengo
+                       multiVals = "first" # Solo el primero si duplicados
+)
+
+
+# Crear el DataFrame con los metadatos de los genes
+# WARNING: Es necesario mantener el orden original (ENSEMBL primero)
+
+df_rowData <- DataFrame(
+                        ENSEMBL_ID = genes_ids,
+                        SYMBOL = gene_symbols,
+                        ENTREZID = gene_entrez
+)
+
+# Asignamos el DF a mi SummarizedExperiment
+rowData(PRJNA1451864) <- df_rowData
+
+# Compruebo que esté todo bien
+head(rowData(PRJNA1451864))
+
+# Por último guardo el rda ya procesado para poder trabajar con el
+
+save(PRJNA1451864, file="../datasets/PRJNA1451864/PRJNA1451864_tarea2.rda")
+
+```
+
+
+

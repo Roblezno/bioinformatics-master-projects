@@ -1,0 +1,41 @@
+name: obelisk-sk36
+
+channels:
+  - conda-forge
+  - bioconda
+
+dependencies:
+  # Python helpers
+  - python=3.12
+  - pandas
+  - matplotlib
+  - biopython
+  - pysam
+  - pytest
+
+  # Download and quality control
+  - sra-tools
+  - fastqc
+  - multiqc
+  - cutadapt
+  - seqtk
+
+  # Mapping, strandedness and counting
+  - hisat2
+  - bowtie2
+  - bwa
+  - kallisto
+  - samtools
+  - subread
+  - rseqc
+
+  # Differential expression
+  - r-base
+  - bioconductor-deseq2
+  - bioconductor-tximport
+  - r-ggplot2
+  - r-pheatmap
+
+  # Utilities and report
+  - time        # GNU time: run time and memory of the mappers
+  - quarto

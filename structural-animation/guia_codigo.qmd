@@ -1,0 +1,246 @@
+---
+title: "Guia del codigo - Tarea 3 estructural"
+format: html
+lang: es
+---
+
+# Objetivo
+
+Este documento explica la estructura de `tarea3_protein_animation.py`.
+El script genera una animacion sencilla de cambios conformacionales usando
+estructuras PDB/cadena de una misma proteina.
+
+La animacion no pretende ser una simulacion molecular realista. Cada frame es
+una conformacion experimental o una estimacion visual lineal entre dos
+conformaciones alejadas.
+
+# Flujo General
+
+El programa sigue este pipeline:
+
+1. Lee codigos `PDB:cadena` desde terminal o archivo.
+2. Opcionalmente busca estructuras similares en RCSB.
+3. Descarga estructuras en formato mmCIF.
+4. Extrae la cadena indicada y su secuencia.
+5. Alinea estructuralmente las conformaciones.
+6. Calcula RMSD respecto a la referencia y por pares.
+7. Ordena las conformaciones.
+8. Genera frames originales e interpolados.
+9. Escribe un PDB multimodelo y tablas de resumen.
+10. Genera un script de PyMOL y, opcionalmente, un video MP4.
+
+# Segmento 1: Entrada y CLI
+
+La funcion `build_arg_parser()` define la interfaz de linea de comandos.
+Permite indicar estructuras manuales, archivos de entrada, opciones de
+interpolacion, renderizado y busqueda automatica.
+
+Ejemplo manual:
+
+```bash
+python tarea3_protein_animation.py \
+  --pdbs 1AKE:A 2ECK:A 4AKE:A \
+  --order nearest \
+  --interpolate \
+  --output output
+```
+
+La funcion `parse_pdb_chain()` transforma una cadena de texto como `1AKE:A`
+en un objeto `PDBChain`.
+
+La funcion `collect_pdb_chains()` junta entradas de `--query`, `--pdbs` y
+`--pdb-file`, elimina duplicados y devuelve una lista normalizada.
+
+# Segmento 2: Descarga de Estructuras
+
+Las estructuras se descargan desde RCSB en formato mmCIF.
+
+La funcion principal es `download_mmcif()`:
+
+- construye la URL de descarga;
+- guarda el archivo en `data/raw_structures`;
+- reutiliza archivos ya existentes;
+- informa si un codigo PDB no existe.
+
+`download_structures()` aplica esa descarga a todas las estructuras elegidas.
+
+# Segmento 3: Extraccion de Cadenas
+
+La funcion `extract_chain()` usa `MMCIFParser` de Biopython para leer cada
+archivo mmCIF.
+
+Despues:
+
+- toma el primer modelo de la estructura;
+- localiza la cadena indicada;
+- filtra residuos aminoacidicos;
+- genera una secuencia de una letra.
+
+La clase `ExtractedChain` guarda la estructura leida, la cadena, sus residuos
+y la secuencia.
+
+# Segmento 4: Alineamiento y RMSD
+
+El script usa la primera estructura como referencia.
+
+La funcion `matched_ca_atoms()` alinea las secuencias y busca atomos `CA`
+equivalentes. Estos atomos se usan para comparar la geometria global de la
+proteina.
+
+`align_to_reference()` usa `Superimposer` de Biopython para calcular una
+rotacion y traslacion que coloca cada estructura sobre la referencia.
+
+El RMSD resultante indica cuanto difiere una conformacion respecto a la
+referencia.
+
+# Segmento 5: Ordenacion de Conformaciones
+
+La animacion depende mucho del orden de los frames.
+
+El argumento `--order` permite tres modos:
+
+- `input`: respeta el orden de entrada.
+- `rmsd`: ordena por RMSD respecto a la referencia.
+- `nearest`: construye un camino simple por vecino mas cercano.
+
+La funcion `pairwise_rmsd_matrix()` calcula una matriz de RMSD entre todas las
+estructuras ya alineadas.
+
+La funcion `nearest_neighbor_order()` empieza en la primera estructura y va
+saltando a la conformacion no usada mas parecida.
+
+# Segmento 6: Interpolacion Simple
+
+La interpolacion implementada es lineal y visual. No modela energia, fisica ni
+dinamica molecular.
+
+La funcion `build_animation_frames()` crea los frames finales.
+
+Si `--interpolate` esta activo, compara cada par consecutivo. Si el RMSD entre
+ellos supera `--rmsd-threshold`, inserta frames intermedios.
+
+La formula usada es:
+
+```python
+coord = (1 - t) * coord_inicio + t * coord_final
+```
+
+con valores intermedios de `t`.
+
+Solo se interpolan atomos presentes en todas las conformaciones. Esto evita
+inventar coordenadas para regiones ausentes.
+
+# Segmento 7: Archivos de Salida
+
+La funcion `write_outputs()` coordina la escritura de resultados.
+
+Archivos principales:
+
+- `animation_models.pdb`: PDB multimodelo; cada `MODEL` es un frame.
+- `selected_structures.tsv`: estructuras usadas y secuencias.
+- `rmsd_matrix.tsv`: matriz de RMSD por pares.
+- `frame_order.tsv`: orden final de conformaciones originales.
+- `frames.tsv`: todos los frames, incluidos interpolados.
+- `summary.txt`: resumen legible de la ejecucion.
+
+El PDB multimodelo es el archivo central para PyMOL.
+
+# Segmento 8: PyMOL y Video
+
+`write_pymol_script()` genera `movie.pml`, un script de PyMOL que:
+
+- carga `animation_models.pdb`;
+- aplica una representacion visual;
+- renderiza un PNG por frame;
+- cierra PyMOL.
+
+El argumento `--representation` permite elegir:
+
+- `cartoon`: representacion tipo cinta, buena para cambios globales.
+- `spheres`: atomos como esferas.
+- `sticks`: atomos/enlaces como varillas.
+
+Si se usa `--render`, `render_animation()` ejecuta PyMOL y despues `ffmpeg`.
+El resultado es `animation.mp4`.
+
+# Segmento 9: Busqueda Automatica en RCSB
+
+La opcion `--auto-search` busca cadenas similares a una estructura de consulta.
+
+Ejemplo:
+
+```bash
+python tarea3_protein_animation.py \
+  --query 1AKE:A \
+  --auto-search \
+  --max-hits 10 \
+  --identity-min 90
+```
+
+El programa descarga la estructura de consulta, extrae su secuencia y consulta
+la API de RCSB para encontrar cadenas proteicas similares.
+
+`--identity-min` acepta porcentaje (`90`) o fraccion (`0.90`).
+
+# Clases Principales
+
+`PDBChain`
+
+: Guarda un codigo PDB y una cadena, por ejemplo `1AKE:A`.
+
+`StructureFile`
+
+: Conecta una cadena seleccionada con su archivo mmCIF descargado.
+
+`ExtractedChain`
+
+: Guarda la cadena parseada, residuos y secuencia.
+
+`AlignedChain`
+
+: Guarda una conformacion alineada y su RMSD a la referencia.
+
+`AtomRecord`
+
+: Guarda metadatos atomicos necesarios para escribir PDB.
+
+`AnimationFrame`
+
+: Representa un frame final con atomos y coordenadas.
+
+# Consejos de Uso
+
+Para una entrega clara, conviene generar al menos:
+
+```bash
+python tarea3_protein_animation.py \
+  --pdbs 1AKE:A 2ECK:A 4AKE:A \
+  --order nearest \
+  --interpolate \
+  --representation cartoon \
+  --render \
+  --output output_cartoon
+```
+
+Y opcionalmente comparar con esferas:
+
+```bash
+python tarea3_protein_animation.py \
+  --pdbs 1AKE:A 2ECK:A 4AKE:A \
+  --order nearest \
+  --interpolate \
+  --representation spheres \
+  --render \
+  --output output_spheres
+```
+
+# Limitaciones
+
+La interpolacion es solo una estimacion visual. No respeta restricciones
+fisico-quimicas ni reproduce una trayectoria real.
+
+La ordenacion `nearest` es heuristica. Puede mejorar la continuidad visual,
+pero no implica una ruta biologica real.
+
+La calidad del resultado depende de que las estructuras correspondan a la
+misma proteina o a proteinas muy similares.
